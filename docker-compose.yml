@@ -1,0 +1,32 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16
+    restart: always
+    environment:
+      POSTGRES_USER: jnp_user
+      POSTGRES_PASSWORD: jnp_password
+      POSTGRES_DB: jnp_tender_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - jnp_pgdata:/var/lib/postgresql/data
+
+  backend:
+    build: ./backend
+    restart: always
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: postgresql://jnp_user:jnp_password@db:5432/jnp_tender_db
+      FIREBASE_STORAGE_BUCKET: ${FIREBASE_STORAGE_BUCKET}
+      GOOGLE_APPLICATION_CREDENTIALS: /app/firebase-key.json
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./frontend:/app/frontend
+      - ./firebase-key.json:/app/firebase-key.json:ro
+
+volumes:
+  jnp_pgdata:
