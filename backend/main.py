@@ -62,7 +62,12 @@ def on_startup():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    from routers.documents import USE_R2, R2_BUCKET_NAME
+    return {
+        "status": "ok",
+        "storage_backend": "r2" if USE_R2 else "local_disk",
+        "r2_bucket": R2_BUCKET_NAME if USE_R2 else None,
+    }
 
 
 # Serve the simple admin frontend (Phase 1 UI) as static files
