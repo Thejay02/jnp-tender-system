@@ -2,7 +2,7 @@ import os
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 from typing import Optional
 
@@ -15,6 +15,28 @@ router = APIRouter(prefix="/api/documents", tags=["documents"])
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "/app/uploads")
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".doc", ".docx", ".xls", ".xlsx"}
 MAX_FILE_SIZE_MB = 20
+
+# --- Cloud storage (Cloudflare R2 / any S3-compatible service) ---
+# If these env vars are set, files go to R2 instead of local disk.
+# Falls back to local disk storage automatically if they're not set
+# (e.g. when running locally with docker-compose).
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID")
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY")
+R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME")
+
+USE_R2 = all([R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME])
+
+_r2_client = None
+if USE_R2:
+    import boto3
+    _r2_client = boto3.client(
+        "s3",
+        endpoint_url=f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+        aws_access_key_id=R2_ACCESS_KEY_ID,
+        aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+        region_name="auto",
+    )
 
 
 @router.get("", response_model=list[schemas.DocumentOut])
@@ -80,15 +102,27 @@ def delete_document(document_id: int, db: Session = Depends(get_db)):
     doc = db.get(models.Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
-    # also remove the stored file, if any, so orphan files don't pile up
-    if doc.file_path and os.path.isfile(doc.file_path):
-        try:
-            os.remove(doc.file_path)
-        except OSError:
-            pass
+    _delete_stored_file(doc.file_path)
     db.delete(doc)
     db.commit()
     return {"ok": True}
+
+
+def _delete_stored_file(file_path: Optional[str]):
+    """Remove a file from whichever backend it's stored in (R2 or local disk)."""
+    if not file_path:
+        return
+    if file_path.startswith("r2:"):
+        if USE_R2:
+            try:
+                _r2_client.delete_object(Bucket=R2_BUCKET_NAME, Key=file_path[3:])
+            except Exception:
+                pass
+    elif os.path.isfile(file_path):
+        try:
+            os.remove(file_path)
+        except OSError:
+            pass
 
 
 # ---------- File upload (stored on local disk / Docker volume) ----------
@@ -103,28 +137,32 @@ def upload_file(document_id: int, file: UploadFile = File(...), db: Session = De
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"File type '{ext}' not allowed. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
 
-    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
+    contents = file.file.read(max_bytes + 1)
+    if len(contents) > max_bytes:
+        raise HTTPException(400, f"File exceeds {MAX_FILE_SIZE_MB}MB limit")
 
     stored_name = f"{uuid.uuid4().hex}{ext}"
-    dest_path = os.path.join(UPLOAD_DIR, stored_name)
-    max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
-    written = 0
-    with open(dest_path, "wb") as out:
-        while chunk := file.file.read(1024 * 1024):
-            written += len(chunk)
-            if written > max_bytes:
-                out.close()
-                os.remove(dest_path)
-                raise HTTPException(400, f"File exceeds {MAX_FILE_SIZE_MB}MB limit")
-            out.write(chunk)
 
-    if doc.file_path and os.path.isfile(doc.file_path) and doc.file_path != dest_path:
-        try:
-            os.remove(doc.file_path)
-        except OSError:
-            pass
+    # remove whatever was there before (replace, not accumulate)
+    _delete_stored_file(doc.file_path)
 
-    doc.file_path = dest_path
+    if USE_R2:
+        object_key = f"documents/{stored_name}"
+        _r2_client.put_object(
+            Bucket=R2_BUCKET_NAME,
+            Key=object_key,
+            Body=contents,
+            ContentType=file.content_type or "application/octet-stream",
+        )
+        doc.file_path = f"r2:{object_key}"
+    else:
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        dest_path = os.path.join(UPLOAD_DIR, stored_name)
+        with open(dest_path, "wb") as out:
+            out.write(contents)
+        doc.file_path = dest_path
+
     doc.file_name_original = file.filename
     db.commit()
     db.refresh(doc)
@@ -136,9 +174,26 @@ def download_file(document_id: int, db: Session = Depends(get_db)):
     doc = db.get(models.Document, document_id)
     if not doc or not doc.file_path:
         raise HTTPException(404, "No file uploaded for this document")
+
+    filename = doc.file_name_original or "document"
+
+    if doc.file_path.startswith("r2:"):
+        if not USE_R2:
+            raise HTTPException(500, "R2 storage is not configured on this server")
+        object_key = doc.file_path[3:]
+        try:
+            obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=object_key)
+        except _r2_client.exceptions.NoSuchKey:
+            raise HTTPException(404, "File missing from storage")
+        return StreamingResponse(
+            obj["Body"].iter_chunks(),
+            media_type=obj.get("ContentType", "application/octet-stream"),
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
     if not os.path.isfile(doc.file_path):
         raise HTTPException(404, "File missing from storage")
-    return FileResponse(doc.file_path, filename=doc.file_name_original or os.path.basename(doc.file_path))
+    return FileResponse(doc.file_path, filename=filename)
 
 
 @router.delete("/{document_id}/file")
@@ -146,11 +201,7 @@ def delete_file(document_id: int, db: Session = Depends(get_db)):
     doc = db.get(models.Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
-    if doc.file_path and os.path.isfile(doc.file_path):
-        try:
-            os.remove(doc.file_path)
-        except OSError:
-            pass
+    _delete_stored_file(doc.file_path)
     doc.file_path = None
     doc.file_name_original = None
     db.commit()
