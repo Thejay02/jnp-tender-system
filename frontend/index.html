@@ -88,13 +88,16 @@
     height: 76px;
     position: relative;
     margin-left: 20px;
-    background: var(--ink);
-    overflow: hidden;
   }
-  .header-accent .stripe {
+  .header-accent .tri-black {
+    position: absolute; inset: 0;
+    background: var(--ink);
+    clip-path: polygon(35% 0, 100% 0, 100% 100%, 75% 100%);
+  }
+  .header-accent .tri-orange {
     position: absolute; inset: 0;
     background: linear-gradient(135deg, var(--orange-light), var(--orange));
-    clip-path: polygon(0 100%, 45% 0, 70% 0, 25% 100%);
+    clip-path: polygon(55% 0, 85% 0, 60% 100%, 30% 100%);
   }
   @media (max-width: 780px) {
     .header-accent { display: none; }
@@ -279,13 +282,16 @@
     width: 140px;
     height: 84px;
     position: relative;
-    background: var(--ink);
-    overflow: hidden;
   }
-  .footer-accent .stripe {
+  .footer-accent .tri-black {
+    position: absolute; inset: 0;
+    background: var(--ink);
+    clip-path: polygon(0 0, 65% 0, 40% 100%, 0 100%);
+  }
+  .footer-accent .tri-orange {
     position: absolute; inset: 0;
     background: linear-gradient(135deg, var(--orange-light), var(--orange));
-    clip-path: polygon(0 100%, 45% 0, 70% 0, 25% 100%);
+    clip-path: polygon(20% 100%, 50% 0, 78% 0, 48% 100%);
   }
   .footer-content {
     padding: 14px 24px;
@@ -316,7 +322,8 @@
     </div>
   </div>
   <div class="header-accent" aria-hidden="true">
-    <div class="stripe"></div>
+    <div class="tri-black"></div>
+    <div class="tri-orange"></div>
   </div>
 </header>
 <div class="app-titlebar">
@@ -340,7 +347,8 @@
 
 <footer class="site-footer">
   <div class="footer-accent" aria-hidden="true">
-    <div class="stripe"></div>
+    <div class="tri-black"></div>
+    <div class="tri-orange"></div>
   </div>
   <div class="footer-content">
     <div class="footer-row">
